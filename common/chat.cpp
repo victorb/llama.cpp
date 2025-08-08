@@ -1322,8 +1322,21 @@ static void common_chat_parse_gpt_oss(common_chat_msg_parser & builder) {
     static const common_regex next_block(
         "<\\|start\\|>assistant<\\|channel\\|>(?:commentary\\s+to=functions\\.([^\\s<\\|]+)(?:\\s+json)?|final)<\\|message\\|>");
 
+    auto handle_prelude = [&](const std::string & prelude) {
+        const std::string analysis_tag = "<|channel|>analysis<|message|>";
+        auto pos = prelude.find(analysis_tag);
+        if (pos != std::string::npos) {
+            auto reasoning = prelude.substr(pos + analysis_tag.size());
+            auto stripped = string_strip(reasoning);
+            if (!stripped.empty()) {
+                builder.add_reasoning_content(stripped);
+            }
+        }
+    };
+
     if (!builder.syntax().parse_tool_calls) {
-        if (auto res = builder.try_find_regex(next_block)) {
+        if (auto res = builder.try_find_regex(next_block, std::string::npos, /* add_prelude_to_content = */ false)) {
+            handle_prelude(res->prelude);
             while (true) {
                 std::string fname = builder.str(res->groups[1]);
                 const std::string header = builder.str(res->groups[0]);
@@ -1336,24 +1349,29 @@ static void common_chat_parse_gpt_oss(common_chat_msg_parser & builder) {
                     if (!builder.try_consume_json_with_dumped_args({{}})) {
                         break;
                     }
-                    res = builder.try_find_regex(next_block);
+                    res = builder.try_find_regex(next_block, std::string::npos, /* add_prelude_to_content = */ false);
                     if (!res) break;
+                    handle_prelude(res->prelude);
                     continue;
                 }
                 builder.add_content(builder.consume_rest());
                 return;
             }
         }
-        builder.add_content(builder.consume_rest());
+        // No more headers; treat the rest as potential analysis
+        auto rest = builder.consume_rest();
+        handle_prelude(rest);
         return;
     }
 
     while (true) {
-        auto res = builder.try_find_regex(next_block);
+        auto res = builder.try_find_regex(next_block, std::string::npos, /* add_prelude_to_content = */ false);
         if (!res) {
-            builder.add_content(builder.consume_rest());
+            auto rest = builder.consume_rest();
+            handle_prelude(rest);
             return;
         }
+        handle_prelude(res->prelude);
         std::string fname = builder.str(res->groups[1]);
         const std::string header = builder.str(res->groups[0]);
         if (fname.size() > 4 && header.find(" json<|message|>") == std::string::npos) {
